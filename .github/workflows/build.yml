@@ -63,7 +63,7 @@ jobs:
 
           s = re.sub(
               r'compileSdkVersion\s+\d+',
-              'compileSdkVersion 35',
+              'compileSdkVersion 36',
               s
           )
           s = s.replace(
@@ -119,10 +119,10 @@ jobs:
                   a = app.read_text()
                   a = a.replace(
                       'compileSdk = flutter.compileSdkVersion',
-                      'compileSdk = 35'
+                      'compileSdk = 36'
                   ).replace(
                       'compileSdkVersion flutter.compileSdkVersion',
-                      'compileSdkVersion 35'
+                      'compileSdkVersion 36'
                   )
                   app.write_text(a)
                   print("Configured:", app)

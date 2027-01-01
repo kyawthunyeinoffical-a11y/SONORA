@@ -35,63 +35,43 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Fix Android plugins and JVM
+      - name: Configure Android SDK and JVM
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          root = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+          root = Path("android")
 
-          for p in root.glob("*/android/build.gradle"):
+          for p in root.rglob("*.gradle"):
               s = p.read_text()
-
-              if "on_audio_query_android" in str(p):
-                  if "namespace" not in s:
-                      s = re.sub(
-                          r"android\s*\{",
-                          'android {\n    namespace "com.lucasjosino.on_audio_query"',
-                          s, count=1
-                      )
-
-              s = s.replace(
-                  "JavaVersion.VERSION_11",
-                  "JavaVersion.VERSION_17"
+              s = re.sub(
+                  r'JavaVersion\.VERSION_11',
+                  'JavaVersion.VERSION_17', s
               )
-              s = s.replace(
-                  "JavaVersion.VERSION_1_8",
-                  "JavaVersion.VERSION_17"
+              s = re.sub(
+                  r'jvmTarget\s*=\s*["\']11["\']',
+                  'jvmTarget = "17"', s
               )
-
+              s = re.sub(
+                  r'jvmTarget\s*=\s*["\']17["\']',
+                  'jvmTarget = "17"', s
+              )
               p.write_text(s)
 
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+          s = re.sub(
+              r'compileSdk\s*=\s*\d+',
+              'compileSdk = 35', s
+          )
+          s = re.sub(
+              r'targetSdk\s*=\s*\d+',
+              'targetSdk = 35', s
+          )
+          p.write_text(s)
           PY
-
-          cat >> android/build.gradle <<'GRADLE'
-
-          subprojects {
-              afterEvaluate { project ->
-                  if (project.hasProperty("android")) {
-                      project.android {
-                          compileOptions {
-                              sourceCompatibility JavaVersion.VERSION_17
-                              targetCompatibility JavaVersion.VERSION_17
-                          }
-                      }
-                  }
-
-                  project.tasks.configureEach {
-                      if (name.toLowerCase().contains("compile") &&
-                          name.toLowerCase().contains("kotlin")) {
-                          if (hasProperty("kotlinOptions")) {
-                              kotlinOptions.jvmTarget = "17"
-                          }
-                      }
-                  }
-              }
-          }
-          GRADLE
 
       - name: Build APK
         run: flutter build apk --release

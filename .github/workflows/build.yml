@@ -3,7 +3,8 @@ name: Build SONORA APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -29,103 +30,126 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Check Flutter
+        run: |
+          flutter --version
+          java -version
+
       - name: Create Android project
-        run: flutter create . --platforms=android --org com.sonora
+        run: |
+          flutter create . \
+            --platforms=android \
+            --org com.sonora \
+            --project-name sonara
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Patch on_audio_query Android plugin
+      - name: Fix Android build configuration
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          root = Path.home() / ".pub-cache/hosted/pub.dev"
-          files = list(root.glob("on_audio_query_android-*/android/build.gradle"))
+          root = Path(".")
+          cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
 
-          if not files:
-              raise SystemExit("on_audio_query_android Gradle file not found")
-
-          p = files[0]
-          s = p.read_text()
-
-          if not re.search(r'namespace\s+[\'"]', s):
-              s, count = re.subn(
-                  r'android\s*\{',
-                  'android {\n    namespace "com.lucasjosino.on_audio_query"',
-                  s,
-                  count=1
-              )
-              if count != 1:
-                  raise SystemExit("Could not insert Android namespace")
-
-          s = re.sub(
-              r'compileSdkVersion\s+\d+',
-              'compileSdkVersion 36',
-              s
-          )
-          s = s.replace(
-              'JavaVersion.VERSION_1_8',
-              'JavaVersion.VERSION_17'
-          ).replace(
-              'JavaVersion.VERSION_11',
-              'JavaVersion.VERSION_17'
-          )
-          s = re.sub(
-              r'jvmTarget\s*=\s*[\'"](1\.8|11)[\'"]',
-              'jvmTarget = "17"',
-              s
-          )
-
-          if 'compileOptions {' not in s:
-              s = re.sub(
-                  r'(android\s*\{)',
-                  r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }',
-                  s,
-                  count=1
-              )
-          else:
-              s = re.sub(
-                  r'sourceCompatibility\s+JavaVersion\.\w+',
-                  'sourceCompatibility JavaVersion.VERSION_17',
-                  s
-              )
-              s = re.sub(
-                  r'targetCompatibility\s+JavaVersion\.\w+',
-                  'targetCompatibility JavaVersion.VERSION_17',
-                  s
-              )
-
-          if 'KotlinCompile).configureEach' not in s:
-              s += '''
-
-          tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-          }
-          '''
-
-          p.write_text(s)
-          print("Patched plugin:", p)
-
-          for app in [
-              Path("android/app/build.gradle"),
-              Path("android/app/build.gradle.kts")
+          # Fix app Gradle configuration
+          for f in [
+              root / "android/app/build.gradle",
+              root / "android/app/build.gradle.kts"
           ]:
-              if app.exists():
-                  a = app.read_text()
-                  a = a.replace(
-                      'compileSdk = flutter.compileSdkVersion',
-                      'compileSdk = 36'
-                  ).replace(
-                      'compileSdkVersion flutter.compileSdkVersion',
-                      'compileSdkVersion 36'
+              if not f.exists():
+                  continue
+
+              s = f.read_text()
+
+              s = re.sub(
+                  r'compileSdk\s*=\s*flutter\.compileSdkVersion',
+                  'compileSdk = 36', s
+              )
+              s = re.sub(
+                  r'compileSdkVersion\s+flutter\.compileSdkVersion',
+                  'compileSdkVersion 36', s
+              )
+
+              s = s.replace(
+                  'JavaVersion.VERSION_11',
+                  'JavaVersion.VERSION_17'
+              )
+              s = s.replace(
+                  'JavaVersion.VERSION_1_8',
+                  'JavaVersion.VERSION_17'
+              )
+
+              f.write_text(s)
+
+          # Fix Android plugin namespaces and JVM targets
+          for f in cache.glob("*/android/build.gradle*"):
+              s = f.read_text()
+
+              manifest = f.parent / "src/main/AndroidManifest.xml"
+              package = None
+
+              if manifest.exists():
+                  m = re.search(
+                      r'package=["\']([^"\']+)',
+                      manifest.read_text()
                   )
-                  app.write_text(a)
-                  print("Configured:", app)
+                  if m:
+                      package = m.group(1)
+
+              if "on_audio_query_android" in str(f):
+                  package = "com.lucasjosino.on_audio_query"
+
+              if package and not re.search(r'\bnamespace\b', s):
+                  if f.suffix == ".kts":
+                      s = re.sub(
+                          r'android\s*\{',
+                          'android {\n    namespace = "' +
+                          package + '"',
+                          s, count=1
+                      )
+                  else:
+                      s = re.sub(
+                          r'android\s*\{',
+                          'android {\n    namespace "' +
+                          package + '"',
+                          s, count=1
+                      )
+
+              s = s.replace(
+                  'JavaVersion.VERSION_11',
+                  'JavaVersion.VERSION_17'
+              )
+              s = s.replace(
+                  'JavaVersion.VERSION_1_8',
+                  'JavaVersion.VERSION_17'
+              )
+
+              s = re.sub(
+                  r'jvmTarget\s*=\s*["\']11["\']',
+                  'jvmTarget = "17"', s
+              )
+
+              f.write_text(s)
+
+          print("Android configuration patched.")
           PY
 
-      - name: Build APK
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Verify APK
+        run: |
+          test -f build/app/outputs/flutter-apk/app-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SONORA-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7

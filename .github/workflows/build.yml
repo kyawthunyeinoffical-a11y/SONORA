@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Configure Android SDK and JVM
+      - name: Configure Android Gradle
         shell: bash
         run: |
           python3 - <<'PY'
@@ -44,8 +44,12 @@ jobs:
 
           root = Path("android")
 
-          for p in root.rglob("*.gradle"):
+          for p in root.rglob("*"):
+              if p.name not in ("build.gradle", "build.gradle.kts"):
+                  continue
+
               s = p.read_text()
+
               s = re.sub(
                   r'JavaVersion\.VERSION_11',
                   'JavaVersion.VERSION_17', s
@@ -54,23 +58,22 @@ jobs:
                   r'jvmTarget\s*=\s*["\']11["\']',
                   'jvmTarget = "17"', s
               )
-              s = re.sub(
-                  r'jvmTarget\s*=\s*["\']17["\']',
-                  'jvmTarget = "17"', s
-              )
+
               p.write_text(s)
 
-          p = Path("android/app/build.gradle")
-          s = p.read_text()
-          s = re.sub(
-              r'compileSdk\s*=\s*\d+',
-              'compileSdk = 35', s
-          )
-          s = re.sub(
-              r'targetSdk\s*=\s*\d+',
-              'targetSdk = 35', s
-          )
-          p.write_text(s)
+          for p in root.rglob("*"):
+              if p.name not in ("build.gradle", "build.gradle.kts"):
+                  continue
+
+              s = p.read_text()
+
+              s = re.sub(
+                  r'compileSdk\s*(?:=\s*)?\d+',
+                  'compileSdk = 35', s
+              )
+
+              p.write_text(s)
+
           PY
 
       - name: Build APK

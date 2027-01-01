@@ -34,6 +34,10 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+      
+      -      - name: Fix Android namespace
+        run: |
+          python3 -c "import pathlib,glob; f=glob.glob(str(pathlib.Path.home()/'.pub-cache/**/on_audio_query_android-*/android/build.gradle'),recursive=True); p=pathlib.Path(f[0]); s=p.read_text(); p.write_text(s.replace('android {','android {\n    namespace \"com.lucasjosino.on_audio_query\"',1) if 'namespace' not in s else s)"
 
       - name: Build APK
         run: flutter build apk --release

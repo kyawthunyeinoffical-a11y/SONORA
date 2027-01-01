@@ -12,17 +12,27 @@ permissions:
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          yes | sdkmanager --licenses
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -30,120 +40,124 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check Flutter
+      - name: Check environment
         run: |
           flutter --version
           java -version
+          flutter doctor -v
 
-      - name: Create Android project
+      - name: Create Android platform
         run: |
           flutter create . \
             --platforms=android \
             --org com.sonora \
-            --project-name sonara
+            --project-name sonora
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Fix Android build configuration
+      - name: Configure Android SDK and JVM
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          root = Path(".")
-          cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+          app = Path("android/app/build.gradle")
+          if not app.exists():
+              raise SystemExit("Android app Gradle file missing")
 
-          # Fix app Gradle configuration
-          for f in [
-              root / "android/app/build.gradle",
-              root / "android/app/build.gradle.kts"
-          ]:
-              if not f.exists():
-                  continue
+          s = app.read_text()
 
+          s = re.sub(
+              r'compileSdk\s*=\s*flutter\.compileSdkVersion',
+              'compileSdk = 36',
+              s
+          )
+
+          s = re.sub(
+              r'compileSdkVersion\s+flutter\.compileSdkVersion',
+              'compileSdkVersion 36',
+              s
+          )
+
+          s = s.replace(
+              'JavaVersion.VERSION_11',
+              'JavaVersion.VERSION_17'
+          )
+
+          s = s.replace(
+              'JavaVersion.VERSION_1_8',
+              'JavaVersion.VERSION_17'
+          )
+
+          app.write_text(s)
+
+          cache = Path.home() / ".pub-cache/hosted/pub.dev"
+
+          for f in cache.glob("*/android/build.gradle"):
               s = f.read_text()
-
-              s = re.sub(
-                  r'compileSdk\s*=\s*flutter\.compileSdkVersion',
-                  'compileSdk = 36', s
-              )
-              s = re.sub(
-                  r'compileSdkVersion\s+flutter\.compileSdkVersion',
-                  'compileSdkVersion 36', s
-              )
-
-              s = s.replace(
-                  'JavaVersion.VERSION_11',
-                  'JavaVersion.VERSION_17'
-              )
-              s = s.replace(
-                  'JavaVersion.VERSION_1_8',
-                  'JavaVersion.VERSION_17'
-              )
-
-              f.write_text(s)
-
-          # Fix Android plugin namespaces and JVM targets
-          for f in cache.glob("*/android/build.gradle*"):
-              s = f.read_text()
-
-              manifest = f.parent / "src/main/AndroidManifest.xml"
-              package = None
-
-              if manifest.exists():
-                  m = re.search(
-                      r'package=["\']([^"\']+)',
-                      manifest.read_text()
-                  )
-                  if m:
-                      package = m.group(1)
 
               if "on_audio_query_android" in str(f):
-                  package = "com.lucasjosino.on_audio_query"
-
-              if package and not re.search(r'\bnamespace\b', s):
-                  if f.suffix == ".kts":
+                  if not re.search(r'\bnamespace\b', s):
                       s = re.sub(
                           r'android\s*\{',
-                          'android {\n    namespace = "' +
-                          package + '"',
-                          s, count=1
-                      )
-                  else:
-                      s = re.sub(
-                          r'android\s*\{',
-                          'android {\n    namespace "' +
-                          package + '"',
-                          s, count=1
+                          'android {\n'
+                          '    namespace "com.lucasjosino.on_audio_query"',
+                          s,
+                          count=1
                       )
 
               s = s.replace(
                   'JavaVersion.VERSION_11',
                   'JavaVersion.VERSION_17'
               )
+
               s = s.replace(
                   'JavaVersion.VERSION_1_8',
                   'JavaVersion.VERSION_17'
               )
 
-              s = re.sub(
-                  r'jvmTarget\s*=\s*["\']11["\']',
-                  'jvmTarget = "17"', s
-              )
-
               f.write_text(s)
 
-          print("Android configuration patched.")
+          root = Path("android/build.gradle")
+
+          config = """
+
+          // SONORA: Consistent Java and Kotlin JVM targets
+          subprojects {
+              tasks.withType(
+                  org.gradle.api.tasks.compile.JavaCompile
+              ).configureEach {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              tasks.withType(
+                  org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+              ).configureEach {
+                  kotlinOptions {
+                      jvmTarget = "17"
+                  }
+              }
+          }
+          """
+
+          with root.open("a") as f:
+              f.write(config)
+
+          print("Android SDK and JVM configuration completed.")
           PY
 
       - name: Build Release APK
-        run: flutter build apk --release
+        run: |
+          flutter clean
+          flutter pub get
+          flutter build apk --release
 
       - name: Verify APK
         run: |
-          test -f build/app/outputs/flutter-apk/app-release.apk
+          test -s build/app/outputs/flutter-apk/app-release.apk
           ls -lh build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK

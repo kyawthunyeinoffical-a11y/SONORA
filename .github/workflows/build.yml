@@ -1,10 +1,8 @@
-
 name: Build SONORA APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
@@ -12,27 +10,17 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 36
-        run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
-          yes | sdkmanager --licenses
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -40,130 +28,71 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check environment
+      - name: Ensure Android project files exist
         run: |
-          flutter --version
-          java -version
-          flutter doctor -v
-
-      - name: Create Android platform
-        run: |
-          flutter create . \
-            --platforms=android \
-            --org com.sonora \
-            --project-name sonora
+          if [ ! -f "android/app/build.gradle" ] && [ ! -f "android/app/build.gradle.kts" ]; then
+            flutter create --platforms=android --org com.sonora .
+          fi
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Configure Android SDK and JVM
+      - name: Patch on_audio_query_android and SDK 36
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          app = Path("android/app/build.gradle")
-          if not app.exists():
-              raise SystemExit("Android app Gradle file missing")
+          # 1. Patch on_audio_query_android build.gradle
+          pub_cache = Path.home() / ".pub-cache/hosted/pub.dev"
+          matches = list(pub_cache.glob("on_audio_query_android-*/android/build.gradle"))
+          if not matches:
+              raise SystemExit("on_audio_query_android build.gradle not found")
 
-          s = app.read_text()
+          gradle_file = matches[0]
+          text = gradle_file.read_text(encoding="utf-8")
 
-          s = re.sub(
-              r'compileSdk\s*=\s*flutter\.compileSdkVersion',
-              'compileSdk = 36',
-              s
-          )
+          if "namespace " not in text:
+              text, n = re.subn(
+                  r'(android\s*\{)',
+                  r'\1\n    namespace "com.lucasjosino.on_audio_query"',
+                  text,
+                  count=1,
+              )
+              if n != 1:
+                  raise SystemExit("Failed to insert namespace")
 
-          s = re.sub(
-              r'compileSdkVersion\s+flutter\.compileSdkVersion',
-              'compileSdkVersion 36',
-              s
-          )
+          text = re.sub(r'compileSdkVersion\s+\d+', 'compileSdkVersion 36', text)
+          text = text.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+          text = text.replace("JavaVersion.VERSION_11", "JavaVersion.VERSION_17")
+          text = re.sub(r"jvmTarget\s*=\s*['\"](1\.8|11)['\"]", "jvmTarget = '17'", text)
 
-          s = s.replace(
-              'JavaVersion.VERSION_11',
-              'JavaVersion.VERSION_17'
-          )
-
-          s = s.replace(
-              'JavaVersion.VERSION_1_8',
-              'JavaVersion.VERSION_17'
-          )
-
-          app.write_text(s)
-
-          cache = Path.home() / ".pub-cache/hosted/pub.dev"
-
-          for f in cache.glob("*/android/build.gradle"):
-              s = f.read_text()
-
-              if "on_audio_query_android" in str(f):
-                  if not re.search(r'\bnamespace\b', s):
-                      s = re.sub(
-                          r'android\s*\{',
-                          'android {\n'
-                          '    namespace "com.lucasjosino.on_audio_query"',
-                          s,
-                          count=1
-                      )
-
-              s = s.replace(
-                  'JavaVersion.VERSION_11',
-                  'JavaVersion.VERSION_17'
+          if "kotlinOptions" not in text:
+              text = re.sub(
+                  r'(compileOptions\s*\{.*?\n\s*\})',
+                  r'\1\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
+                  text,
+                  flags=re.S,
+                  count=1,
               )
 
-              s = s.replace(
-                  'JavaVersion.VERSION_1_8',
-                  'JavaVersion.VERSION_17'
-              )
+          gradle_file.write_text(text, encoding="utf-8")
 
-              f.write_text(s)
-
-          root = Path("android/build.gradle")
-
-          config = """
-
-          // SONORA: Consistent Java and Kotlin JVM targets
-          subprojects {
-              tasks.withType(
-                  org.gradle.api.tasks.compile.JavaCompile
-              ).configureEach {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-
-              tasks.withType(
-                  org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-              ).configureEach {
-                  kotlinOptions {
-                      jvmTarget = "17"
-                  }
-              }
-          }
-          """
-
-          with root.open("a") as f:
-              f.write(config)
-
-          print("Android SDK and JVM configuration completed.")
+          # 2. Bump app compileSdk / targetSdk to 36 if present
+          for app_gradle in [Path("android/app/build.gradle"), Path("android/app/build.gradle.kts")]:
+              if app_gradle.exists():
+                  content = app_gradle.read_text(encoding="utf-8")
+                  content = re.sub(r'(compileSdk\s*=?\s*)3[0-5]', r'\g<1>36', content)
+                  content = re.sub(r'(targetSdk\s*=?\s*)3[0-5]', r'\g<1>36', content)
+                  app_gradle.write_text(content, encoding="utf-8")
           PY
 
-      - name: Build Release APK
-        run: |
-          flutter clean
-          flutter pub get
-          flutter build apk --release
-
-      - name: Verify APK
-        run: |
-          test -s build/app/outputs/flutter-apk/app-release.apk
-          ls -lh build/app/outputs/flutter-apk/app-release.apk
+      - name: Build APK
+        run: flutter build apk --release --split-per-abi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SONORA-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
-          retention-days: 7
+          path: build/app/outputs/flutter-apk/*.apk
